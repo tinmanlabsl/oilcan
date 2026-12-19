@@ -8,6 +8,8 @@ type LiveStatus = "DISCONNECTED" | "CONNECTING" | "LIVE" | "ERROR";
 
 export default function DataSourceBar(props: {
   dataset: VisualizerDataset;
+  onStartImport: () => void;
+  onImportFailed: () => void;
   onDataset: (d: VisualizerDataset) => void;
   liveStatus: LiveStatus;
   onToggleLive: () => void;
@@ -22,16 +24,20 @@ export default function DataSourceBar(props: {
   const onFile = async (file: File | null) => {
     if (!file) return;
     const generation = ++ticket.current;
+    props.onStartImport();
     try {
       setImportError(null);
       if (file.size > 8388608) throw Error("File exceeds 8 MiB");
-      const imported = readText(await file.text());
-      if (generation === ticket.current)
-        onDataset({
-          ...imported,
-          sourceLabel: "File · " + imported.sourceLabel,
-        });
+      const text = await file.text();
+      if (generation !== ticket.current) return;
+      const imported = readText(text);
+      onDataset({
+        ...imported,
+        sourceLabel: "File · " + imported.sourceLabel,
+      });
     } catch (error) {
+      if (generation !== ticket.current) return;
+      props.onImportFailed();
       const message =
         error instanceof SyntaxError
           ? "Invalid local report."
@@ -70,6 +76,7 @@ export default function DataSourceBar(props: {
             ].join(" ")}
             onClick={() => {
               ++ticket.current;
+              setImportError(null);
               onToggleLive();
             }}
             title="Connect to the local oilcan-bridge SSE stream"
@@ -111,6 +118,7 @@ export default function DataSourceBar(props: {
             onClick={() => {
               ++ticket.current;
               setImportError(null);
+              props.onStartImport();
               const d = readRecords([booking]);
               onDataset({ ...d, sourceLabel: "Example · " + d.sourceLabel });
             }}

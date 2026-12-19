@@ -35,22 +35,28 @@ import {
 import { readRecords } from "./services/metrics";
 import { explainEvent } from "./services/eventExplain";
 
-const App: React.FC = () => {
-  const [mode, setMode] = useState<ViewMode>("STANDARD");
-  const [dataset, setDataset] = useState<VisualizerDataset>({
+function emptyDataset(sourceLabel: string): VisualizerDataset {
+  return {
     markers: [],
     events: [],
+    severityCounts: { S0: 0, S1: 0, S2: 0, S3: 0, S4: 0 },
+    sourceLabel,
     stats: {
-      monitoredSystems: 1,
+      monitoredSystems: 0,
       activeFailures: 0,
       runningExperiments: 0,
       activeInterventions: 0,
-      fps: 60,
-      latency: 0,
+      fps: 0,
+      latency: null,
     },
-    severityCounts: { S0: 0, S1: 0, S2: 0, S3: 0, S4: 0 },
-    sourceLabel: "sim:idle",
-  });
+  };
+}
+
+const App: React.FC = () => {
+  const [mode, setMode] = useState<ViewMode>("STANDARD");
+  const [dataset, setDataset] = useState(() =>
+    emptyDataset("No source selected"),
+  );
 
   const [isDiagnosing, setIsDiagnosing] = useState(false);
   const [diagnosisResult, setDiagnosisResult] = useState<string | null>(null);
@@ -71,6 +77,22 @@ const App: React.FC = () => {
     null,
   );
   const [llmEventError, setLlmEventError] = useState<string | null>(null);
+  const detailsDialog = useRef<HTMLDialogElement>(null);
+  const explanationRequest = useRef(0);
+  React.useLayoutEffect(() => {
+    const dialog = detailsDialog.current;
+    const trigger = document.activeElement;
+    dialog?.showModal();
+    return () => {
+      explanationRequest.current++;
+      dialog?.close();
+      if (
+        dialog &&
+        (trigger instanceof HTMLElement || trigger instanceof SVGElement)
+      )
+        trigger.focus();
+    };
+  }, [selectedEvent]);
   const generation = useRef(0);
   const live = useRef<AbortController | null>(null);
   const [liveStatus, setLiveStatus] = useState<
@@ -81,7 +103,8 @@ const App: React.FC = () => {
   const bridgeHost = bridgeConfig.host || window.location.hostname;
   const bridgePort = bridgeConfig.port || 8123;
   const bridgeBase = `${window.location.protocol}//${bridgeHost}:${bridgePort}`;
-  const disconnectLive = () => {
+  const resetSource = (label: string) => {
+    setDataset(emptyDataset(label));
     generation.current++;
     live.current?.abort();
     live.current = null;
@@ -91,26 +114,12 @@ const App: React.FC = () => {
     setLiveStatus("DISCONNECTED");
   };
   const connectLive = async () => {
-    disconnectLive();
+    resetSource("Connecting");
     const ticket = generation.current;
     const controller = new AbortController();
     live.current = controller;
     setLiveStatus("CONNECTING");
     const rows: any[] = [];
-    setDataset({
-      markers: [],
-      events: [],
-      severityCounts: { S0: 0, S1: 0, S2: 0, S3: 0, S4: 0 },
-      sourceLabel: "Connecting",
-      stats: {
-        monitoredSystems: 0,
-        activeFailures: 0,
-        runningExperiments: 0,
-        activeInterventions: 0,
-        fps: 0,
-        latency: null,
-      },
-    });
     try {
       const info = await fetch(bridgeBase + "/health", {
         signal: controller.signal,
@@ -192,7 +201,8 @@ const App: React.FC = () => {
   };
 
   const toggleLive = () => {
-    if (liveStatus === "LIVE" || liveStatus === "CONNECTING") disconnectLive();
+    if (liveStatus === "LIVE" || liveStatus === "CONNECTING")
+      resetSource("Disconnected");
     else connectLive();
   };
 
@@ -259,6 +269,7 @@ const App: React.FC = () => {
 
   const runSelectedEventLlmExplanation = async () => {
     if (!selectedEvent) return;
+    const request = ++explanationRequest.current;
     setIsExplainingEventWithLlm(true);
     setLlmEventError(null);
     setLlmEventExplanation(null);
@@ -283,11 +294,16 @@ const App: React.FC = () => {
       )
         return;
       const result = await explainEventWithLlm(safe, llmConfig);
-      if (ticket !== generation.current) return;
+      if (
+        ticket !== generation.current ||
+        request !== explanationRequest.current
+      )
+        return;
       if (result.ok) setLlmEventExplanation(result.message);
       else setLlmEventError(result.message);
     } finally {
-      setIsExplainingEventWithLlm(false);
+      if (request === explanationRequest.current)
+        setIsExplainingEventWithLlm(false);
     }
   };
 
@@ -330,10 +346,9 @@ const App: React.FC = () => {
         </div>
         <DataSourceBar
           dataset={dataset}
-          onDataset={(d) => {
-            disconnectLive();
-            setDataset(d);
-          }}
+          onStartImport={() => resetSource("Reading file")}
+          onDataset={setDataset}
+          onImportFailed={() => setDataset(emptyDataset("Import failed"))}
           liveStatus={liveStatus}
           onToggleLive={toggleLive}
         />
@@ -375,11 +390,15 @@ const App: React.FC = () => {
       )}
 
       {selectedEvent && (
-        <div className="absolute inset-0 z-[58] flex items-center justify-center p-4">
-          <div
-            className="absolute inset-0 bg-black/60"
-            onClick={() => setSelectedEvent(null)}
-          />
+        <dialog
+          aria-label="Event details"
+          ref={detailsDialog}
+          className="m-auto bg-transparent text-inherit p-0 backdrop:bg-black/60"
+          onCancel={() => setSelectedEvent(null)}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) setSelectedEvent(null);
+          }}
+        >
           <div className="relative glass-panel w-[620px] max-w-full rounded backdrop-blur-xl border border-fps-accent/30 shadow-[0_0_50px_rgba(56,189,248,0.14)]">
             <div className="flex justify-between items-center p-4 border-b border-white/10 bg-white/5">
               <div>
@@ -391,6 +410,7 @@ const App: React.FC = () => {
                 </div>
               </div>
               <button
+                aria-label="Close event details"
                 onClick={() => setSelectedEvent(null)}
                 className="text-white/50 hover:text-white hover:bg-white/10 p-1 rounded transition-all"
               >
@@ -532,7 +552,7 @@ const App: React.FC = () => {
               )}
             </div>
           </div>
-        </div>
+        </dialog>
       )}
 
       {/* Diagnosis Modal (optional; Pro can wire real traces later) */}
