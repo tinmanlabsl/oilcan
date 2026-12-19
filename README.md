@@ -16,6 +16,8 @@ A live connection describes how records arrived. Each record retains its own evi
 
 Use Node.js 24 and run `npm ci`, then `npm run dev`. Choose **Booking example** or import `fixtures/review.jsonl`. Standard shows the most recent 200 matching events. Game shows up to 300 markers. Both views calculate totals over the same retained records. Search in Standard for prior evidence.
 
+Selecting a file clears the previous evidence and stops any live stream immediately. A failed import leaves the viewer empty. Late responses from earlier selections are ignored. In Standard, use Enter on an event. In Game, focus a marker and press Enter or Space. Escape closes the details and restores keyboard focus.
+
 The file reader accepts JSON and JSONL up to 8 MiB and 10,000 distinct records. Provider calls and the live bridge are optional. To check a production build, run `npm test`, `npm run typecheck` and `npm run build`. Run `CHROMIUM=/path/to/chromium python tests/browser.py` with Python Playwright installed for both views.
 
 ## Connect a local event file

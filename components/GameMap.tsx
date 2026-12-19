@@ -233,8 +233,18 @@ export default function GameMap(props: {
                 <g
                   key={m.id}
                   transform={`translate(${m.x} ${m.y})`}
-                  className="cursor-pointer"
+                  className="cursor-pointer focus-visible:outline focus-visible:outline-white"
+                  role="button"
+                  aria-label={`Open event for ${m.label}`}
+                  tabIndex={0}
+                  onKeyDown={(e) => {
+                    if (e.key !== "Enter" && e.key !== " ") return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onSelectMarker?.(m.id);
+                  }}
                   onClick={(e) => {
+                    e.currentTarget.focus();
                     e.stopPropagation();
                     onSelectMarker?.(m.id);
                   }}
