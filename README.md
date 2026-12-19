@@ -6,6 +6,8 @@ Maintained by [@cantshutup_](https://x.com/cantshutup_).
 
 [Improvement checklist](IMPROVEMENTS.md)
 
+The booking and delegation examples match [Tinman Spec](https://github.com/tinmanlabsl/tinman-spec/tree/d874c2433ed2322df6868e00611a6b5638ad3dba/fixtures/valid). The file `fixtures/SPEC` records the exact revision.
+
 ## Follow a recorded investigation
 
 Import `fixtures/review.jsonl`. Select the failed booking, then follow the proposal and its two verification results. The unchanged candidate repeats the error and the corrected candidate withholds a false confirmation. Switch views to inspect the same attempt. Load `fixtures/handoff-report.json` to see a missing parent in a separate two-agent recording.
