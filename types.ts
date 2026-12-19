@@ -12,8 +12,8 @@ export enum FailureSeverity {
 
 export interface ThreatMarker {
   id: string;
-  sector: SectorId;
-  severity: FailureSeverity;
+  sector: SectorId | 'UNMAPPED';
+  severity?: FailureSeverity;
   x: number; // Percentage 0-100 relative to map container
   y: number; // Percentage 0-100 relative to map container
   label: string;
@@ -46,7 +46,9 @@ export interface SystemStats {
   runningExperiments: number;
   activeInterventions: number;
   fps: number;
-  latency: number;
+  latency: number | null;
+  unknownSeverity?: number;
+  samples?: number; errors?: number; vulnerabilities?: number; failures?: number;
 }
 
 export interface SeverityCounts {
@@ -62,6 +64,7 @@ export interface VisualizerDataset {
   events: TinmanEvent[];
   stats: SystemStats;
   severityCounts: SeverityCounts;
+  tested?: SeverityCounts;
   sourceLabel: string;
 }
 

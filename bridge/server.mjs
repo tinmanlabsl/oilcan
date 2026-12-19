@@ -2,17 +2,21 @@ import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import crypto from "node:crypto";
+
 import { URL } from "node:url";
 
 const DEFAULT_WORKSPACE = path.join(os.homedir(), ".openclaw", "workspace");
 const DEFAULT_EVENTS_PATH = path.join(DEFAULT_WORKSPACE, "tinman-events.jsonl");
 
 const ALLOW_LAN = process.env.OILCAN_ALLOW_LAN === "1";
-const HOST = process.env.OILCAN_BRIDGE_HOST || (ALLOW_LAN ? "0.0.0.0" : "127.0.0.1");
+const HOST =
+  process.env.OILCAN_BRIDGE_HOST || (ALLOW_LAN ? "0.0.0.0" : "127.0.0.1");
 const PREFERRED_PORT = Number(process.env.OILCAN_BRIDGE_PORT || 8123);
 const AUTO_PORT = process.env.OILCAN_BRIDGE_AUTOPORT !== "0";
-const PORT_SCAN_LIMIT = Math.max(0, Number(process.env.OILCAN_BRIDGE_PORT_SCAN_LIMIT || 20));
+const PORT_SCAN_LIMIT = Math.max(
+  0,
+  Number(process.env.OILCAN_BRIDGE_PORT_SCAN_LIMIT || 20),
+);
 const EVENTS_PATH =
   process.env.OILCAN_EVENTS_PATH ||
   (process.env.OPENCLAW_WORKSPACE
@@ -29,18 +33,22 @@ const USER_ALLOWED_ORIGINS = String(process.env.OILCAN_ALLOWED_ORIGIN || "")
   .filter(Boolean);
 const REQUIRE_TOKEN = process.env.OILCAN_REQUIRE_TOKEN === "1" || ALLOW_LAN;
 const ENV_TOKEN = String(process.env.OILCAN_BRIDGE_TOKEN || "").trim();
-const ACCESS_TOKEN = REQUIRE_TOKEN ? ENV_TOKEN || crypto.randomBytes(18).toString("hex") : ENV_TOKEN;
+const ACCESS_TOKEN = ENV_TOKEN;
+if (REQUIRE_TOKEN && !ACCESS_TOKEN)
+  throw Error("Set OILCAN_BRIDGE_TOKEN before starting");
 let ACTIVE_PORT = Number.isFinite(PREFERRED_PORT) ? PREFERRED_PORT : 8123;
 
 function isLoopbackHost(host) {
-  const h = String(host || "").trim().toLowerCase();
+  const h = String(host || "")
+    .trim()
+    .toLowerCase();
   return h === "127.0.0.1" || h === "localhost" || h === "::1";
 }
 
 if (!ALLOW_LAN && !isLoopbackHost(HOST)) {
   // eslint-disable-next-line no-console
   console.error(
-    "Refusing non-loopback host without OILCAN_ALLOW_LAN=1. Set OILCAN_ALLOW_LAN=1 to expose bridge on LAN."
+    "Refusing non-loopback host without OILCAN_ALLOW_LAN=1. Set OILCAN_ALLOW_LAN=1 to expose bridge on LAN.",
   );
   process.exit(1);
 }
@@ -56,25 +64,35 @@ function parseOriginHostname(origin) {
 
 function isLoopbackOrigin(origin) {
   const host = parseOriginHostname(origin);
-  return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+  return (
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "::1" ||
+    host === "[::1]"
+  );
 }
 
 function isOriginAllowed(origin) {
   if (!origin) return true;
-  if (USER_ALLOWED_ORIGINS.length > 0) return USER_ALLOWED_ORIGINS.includes(origin);
+  if (USER_ALLOWED_ORIGINS.length > 0)
+    return USER_ALLOWED_ORIGINS.includes(origin);
   if (ALLOW_LAN) return false;
   return isLoopbackOrigin(origin);
 }
 
 function setCors(req, res) {
-  const origin = typeof req.headers.origin === "string" ? req.headers.origin : "";
+  const origin =
+    typeof req.headers.origin === "string" ? req.headers.origin : "";
   if (origin && !isOriginAllowed(origin)) return false;
   if (origin) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Vary", "Origin");
   }
   res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Oilcan-Token");
+  res.setHeader(
+    "Access-Control-Allow-Headers",
+    "Content-Type, Authorization, X-Oilcan-Token",
+  );
   return true;
 }
 
@@ -93,134 +111,182 @@ function sseHeaders(res) {
   res.setHeader("X-Accel-Buffering", "no");
 }
 
-function sseData(res, data, eventName) {
-  if (eventName) res.write(`event: ${eventName}\n`);
-  res.write(`data: ${data}\n\n`);
-}
-
-function readSnapshotLines(filePath, maxLines) {
+function snapshot(res, filePath, maxLines) {
+  let fd;
   try {
-    if (!fs.existsSync(filePath)) return [];
-    const stat = fs.statSync(filePath);
-    if (!stat.isFile()) return [];
-
-    // Fast path: small file.
-    const MAX_READ = 5 * 1024 * 1024;
-    if (stat.size <= MAX_READ) {
-      const text = fs.readFileSync(filePath, "utf8");
-      const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
-      return lines.slice(-maxLines);
+    fd = fs.openSync(filePath, "r");
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile())
+      return sendJson(res, 404, { error: "Source unavailable" });
+    if (stat.size > 8388608)
+      return sendJson(res, 413, { error: "Snapshot exceeds 8 MiB" });
+    const bytes = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const read = fs.readSync(
+        fd,
+        bytes,
+        offset,
+        bytes.length - offset,
+        offset,
+      );
+      if (!read)
+        return sendJson(res, 409, { error: "Source changed during snapshot" });
+      offset += read;
     }
-
-    // Large file: read last 1MB.
-    const tailBytes = 1024 * 1024;
-    const start = Math.max(0, stat.size - tailBytes);
-    const fd = fs.openSync(filePath, "r");
-    try {
-      const buf = Buffer.alloc(stat.size - start);
-      fs.readSync(fd, buf, 0, buf.length, start);
-      const text = buf.toString("utf8");
-      const lines = text.split(/\r?\n/).filter((l) => l.trim().length > 0);
-      return lines.slice(-maxLines);
-    } finally {
-      fs.closeSync(fd);
+    const complete = bytes.lastIndexOf(10) + 1;
+    const lines = [];
+    let start = 0;
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    while (start < complete) {
+      const end = bytes.indexOf(10, start);
+      if (end - start > 131072)
+        return sendJson(res, 413, { error: "Oversized event" });
+      try {
+        const line = decoder.decode(bytes.subarray(start, end)).trim();
+        if (line) {
+          JSON.parse(line);
+          lines.push(line);
+        }
+      } catch {
+        return sendJson(res, 422, { error: "Malformed event", offset: start });
+      }
+      start = end + 1;
     }
-  } catch {
-    return [];
+    if (bytes.length - complete > 131072)
+      return sendJson(res, 413, { error: "Unterminated event exceeds limit" });
+    return sendJson(res, 200, {
+      lines: lines.slice(-maxLines),
+      partial: complete !== bytes.length,
+      truncated: lines.length > maxLines,
+      total: lines.length,
+    });
+  } catch (error) {
+    return sendJson(res, error.code === "ENOENT" ? 404 : 503, {
+      error: "Source unavailable",
+    });
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
 }
 
 function getRequestToken(req, u) {
-  const queryToken = String(u.searchParams.get("token") || "").trim();
-  if (queryToken) return queryToken;
-
   const headerToken =
-    typeof req.headers["x-oilcan-token"] === "string" ? req.headers["x-oilcan-token"].trim() : "";
+    typeof req.headers["x-oilcan-token"] === "string"
+      ? req.headers["x-oilcan-token"].trim()
+      : "";
   if (headerToken) return headerToken;
 
-  const auth = typeof req.headers.authorization === "string" ? req.headers.authorization : "";
+  const auth =
+    typeof req.headers.authorization === "string"
+      ? req.headers.authorization
+      : "";
   if (auth.toLowerCase().startsWith("bearer ")) return auth.slice(7).trim();
   return "";
 }
 
 function isAuthorized(req, u) {
-  if (!REQUIRE_TOKEN) return true;
+  if (!REQUIRE_TOKEN && !ACCESS_TOKEN) return true;
   const token = getRequestToken(req, u);
   return token.length > 0 && token === ACCESS_TOKEN;
 }
 
 function startEventStream(res, filePath) {
   sseHeaders(res);
-
-  const snapshot = readSnapshotLines(filePath, SNAPSHOT_LINES);
-  sseData(
-    res,
-    JSON.stringify({
-      v: 1,
-      kind: "hello",
-      ts: new Date().toISOString(),
-      meta: {
-        events_path: filePath,
-        snapshot_lines: snapshot.length,
-      },
-    }),
-    "hello"
-  );
-  for (const line of snapshot) sseData(res, line);
-
-  let offset = 0;
-  let carry = "";
-
-  const stat0 = (() => {
+  res.flushHeaders();
+  let offset = 0,
+    identity,
+    buffer = Buffer.alloc(0),
+    blocked = false,
+    previousState = "";
+  const stop = (reason) => {
+    if (!res.writableEnded)
+      res.end("event: status\ndata: " + JSON.stringify({ reason }) + "\n\n");
+  };
+  function poll() {
+    if (blocked || res.destroyed || res.writableEnded) return;
+    let fd;
     try {
-      return fs.statSync(filePath);
-    } catch {
-      return null;
-    }
-  })();
-  if (stat0?.isFile()) offset = stat0.size;
-
-  const poll = setInterval(() => {
-    fs.stat(filePath, (err, st) => {
-      if (err || !st?.isFile()) return;
-      if (st.size < offset) {
-        // Rotated/truncated.
-        offset = 0;
-        carry = "";
+      fd = fs.openSync(filePath, "r");
+      const st = fs.fstatSync(fd);
+      if (!st.isFile()) return stop("Source unavailable");
+      const key = st.dev + ":" + st.ino;
+      if (identity && (identity !== key || st.size < offset))
+        return stop(
+          "Source rotated or truncated. Reconnect for a fresh snapshot.",
+        );
+      if (st.size > 8388608)
+        return stop("Snapshot exceeds 8 MiB retention. Rotate the source.");
+      identity = key;
+      const length = buffer.includes(10)
+        ? 0
+        : Math.min(st.size - offset, 65536);
+      if (length) {
+        const chunk = Buffer.alloc(length);
+        const n = fs.readSync(fd, chunk, 0, length, offset);
+        offset += n;
+        buffer = Buffer.concat([buffer, chunk.subarray(0, n)]);
       }
-      if (st.size === offset) return;
-
-      const stream = fs.createReadStream(filePath, {
-        start: offset,
-        end: st.size - 1,
-        encoding: "utf8",
-      });
-      let chunk = "";
-      stream.on("data", (d) => {
-        chunk += d;
-      });
-      stream.on("end", () => {
-        offset = st.size;
-        const text = carry + chunk;
-        const lines = text.split(/\r?\n/);
-        carry = lines.pop() || "";
-        for (const line of lines) {
-          const trimmed = line.trim();
-          if (!trimmed) continue;
-          sseData(res, trimmed);
+      let end;
+      while ((end = buffer.indexOf(10)) >= 0) {
+        if (end > 131072) return stop("Oversized event");
+        let line;
+        try {
+          line = new TextDecoder("utf-8", { fatal: true })
+            .decode(buffer.subarray(0, end))
+            .trim();
+        } catch {
+          return stop("Invalid UTF-8 at byte " + (offset - buffer.length));
         }
-      });
-    });
-  }, POLL_MS);
-
+        buffer = buffer.subarray(end + 1);
+        if (!line) continue;
+        try {
+          JSON.parse(line);
+        } catch {
+          return stop("Malformed event at byte " + (offset - buffer.length));
+        }
+        if (
+          !res.write(
+            "id: " +
+              identity +
+              ":" +
+              (offset - buffer.length) +
+              "\ndata: " +
+              line +
+              "\n\n",
+          )
+        ) {
+          blocked = true;
+          res.once("drain", () => {
+            ((blocked = false), (previousState = ""));
+          });
+          return;
+        }
+      }
+      if (buffer.length > 131072)
+        return stop("Unterminated event exceeds limit");
+      const state = buffer.length ? "partial" : offset ? "ready" : "waiting";
+      if (state !== previousState) {
+        res.write(": " + state + "\n\n");
+        previousState = state;
+      }
+    } catch (error) {
+      stop(
+        error.code === "EACCES" ? "Source unauthorized" : "Source unavailable",
+      );
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+    }
+  }
+  const timer = setInterval(poll, POLL_MS);
   const keepalive = setInterval(() => {
-    res.write(": keepalive\n\n");
+    if (!blocked) res.write(": keepalive\n\n");
   }, KEEPALIVE_MS);
-
   res.on("close", () => {
-    clearInterval(poll);
+    clearInterval(timer);
     clearInterval(keepalive);
   });
+  poll();
 }
 
 const server = http.createServer((req, res) => {
@@ -241,7 +307,7 @@ const server = http.createServer((req, res) => {
     return sendJson(res, 200, {
       ok: true,
       now: new Date().toISOString(),
-      auth_required: REQUIRE_TOKEN,
+      auth_required: Boolean(ACCESS_TOKEN),
       lan_mode: ALLOW_LAN,
       host: HOST,
       port: ACTIVE_PORT,
@@ -255,11 +321,20 @@ const server = http.createServer((req, res) => {
   }
 
   if (u.pathname === "/snapshot") {
-    const n = Math.max(1, Math.min(2000, Number(u.searchParams.get("n") || SNAPSHOT_LINES)));
-    return sendJson(res, 200, { lines: readSnapshotLines(EVENTS_PATH, n) });
+    const n = Math.max(
+      1,
+      Math.min(2000, Number(u.searchParams.get("n") || SNAPSHOT_LINES)),
+    );
+    if (!Number.isInteger(n))
+      return sendJson(res, 400, { error: "Invalid limit" });
+    return snapshot(res, EVENTS_PATH, n);
   }
 
   if (u.pathname === "/events") {
+    if (req.headers["last-event-id"])
+      return sendJson(res, 409, {
+        error: "Reset required. Request a fresh snapshot.",
+      });
     return startEventStream(res, EVENTS_PATH);
   }
 
@@ -267,40 +342,7 @@ const server = http.createServer((req, res) => {
 });
 
 function printStartupBanner() {
-  const displayHost = HOST === "0.0.0.0" ? "127.0.0.1" : HOST;
-  // eslint-disable-next-line no-console
-  console.log(`oilcan-bridge listening on http://${HOST}:${ACTIVE_PORT}`);
-  // eslint-disable-next-line no-console
-  console.log(`streaming: ${EVENTS_PATH}`);
-  // eslint-disable-next-line no-console
-  console.log(`lan_mode=${ALLOW_LAN ? "on" : "off"} auth_required=${REQUIRE_TOKEN ? "yes" : "no"}`);
-  if (REQUIRE_TOKEN) {
-    // eslint-disable-next-line no-console
-    console.log(`bridge_token=${ACCESS_TOKEN}`);
-  }
-  if (ALLOW_LAN && USER_ALLOWED_ORIGINS.length === 0) {
-    // eslint-disable-next-line no-console
-    console.log(
-      "warning: OILCAN_ALLOW_LAN=1 with no OILCAN_ALLOWED_ORIGIN set. Browser clients may be blocked by CORS."
-    );
-  }
-
-  // eslint-disable-next-line no-console
-  console.log("oilcan UI runtime config:");
-  // eslint-disable-next-line no-console
-  console.log("window.__OILCAN_CONFIG__ = {");
-  // eslint-disable-next-line no-console
-  console.log("  bridge: {");
-  // eslint-disable-next-line no-console
-  console.log(`    host: "${displayHost}",`);
-  // eslint-disable-next-line no-console
-  console.log(`    port: ${ACTIVE_PORT},`);
-  // eslint-disable-next-line no-console
-  console.log(`    token: "${ACCESS_TOKEN || ""}",`);
-  // eslint-disable-next-line no-console
-  console.log("  },");
-  // eslint-disable-next-line no-console
-  console.log("};");
+  console.log("oilcan-bridge listening on http://" + HOST + ":" + ACTIVE_PORT);
 }
 
 server.on("listening", () => {
@@ -327,7 +369,7 @@ server.on("error", (err) => {
   }
   // eslint-disable-next-line no-console
   console.error(
-    `Failed to start oilcan-bridge on ${HOST}:${ACTIVE_PORT} (${err?.code || "unknown error"}).`
+    `Failed to start oilcan-bridge on ${HOST}:${ACTIVE_PORT} (${err?.code || "unknown error"}).`,
   );
   process.exit(1);
 });

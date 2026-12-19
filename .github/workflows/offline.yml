@@ -1,0 +1,16 @@
+name: Offline viewer
+on: [pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  viewer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm ci
+      - run: npm test && npm run typecheck && npm run build
+      - run: pip install playwright && playwright install --with-deps chromium
+      - run: CHROMIUM="$(python -c 'from playwright.sync_api import sync_playwright; print(sync_playwright().start().chromium.executable_path)')" python tests/browser.py

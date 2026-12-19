@@ -1,5 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
-import { LogEntry, LogLevel, TinmanEvent, ViewMode, VisualizerDataset } from "./types";
+import {
+  LogEntry,
+  LogLevel,
+  TinmanEvent,
+  ViewMode,
+  VisualizerDataset,
+} from "./types";
 import {
   analyzeLogs,
   describeLlmConfig,
@@ -19,8 +25,14 @@ import GameMap from "./components/GameMap";
 import ChallengesPanel from "./components/ChallengesPanel";
 import GameInfoPanel from "./components/GameInfoPanel";
 import ActionHints from "./components/ActionHints";
-import { BrainCircuit, Loader2, X, Activity, SlidersHorizontal } from "lucide-react";
-import { applyTinmanEventRecord, TinmanEventRecord } from "./services/importTinmanEvent";
+import {
+  BrainCircuit,
+  Loader2,
+  X,
+  Activity,
+  SlidersHorizontal,
+} from "lucide-react";
+import { readRecords } from "./services/metrics";
 import { explainEvent } from "./services/eventExplain";
 
 const App: React.FC = () => {
@@ -43,16 +55,24 @@ const App: React.FC = () => {
   const [isDiagnosing, setIsDiagnosing] = useState(false);
   const [diagnosisResult, setDiagnosisResult] = useState<string | null>(null);
   const [selectedEvent, setSelectedEvent] = useState<TinmanEvent | null>(null);
-  const [llmConfig, setLlmConfig] = useState<LlmRuntimeConfig>(() => getLlmConfig());
+  const [llmConfig, setLlmConfig] = useState<LlmRuntimeConfig>(() =>
+    getLlmConfig(),
+  );
   const [showLlmSettings, setShowLlmSettings] = useState(false);
-  const [llmDraft, setLlmDraft] = useState<LlmRuntimeConfig>(() => getLlmConfig());
+  const [llmDraft, setLlmDraft] = useState<LlmRuntimeConfig>(() =>
+    getLlmConfig(),
+  );
   const [isTestingLlm, setIsTestingLlm] = useState(false);
-  const [llmTestResult, setLlmTestResult] = useState<LlmConnectionResult | null>(null);
-  const [isExplainingEventWithLlm, setIsExplainingEventWithLlm] = useState(false);
-  const [llmEventExplanation, setLlmEventExplanation] = useState<string | null>(null);
+  const [llmTestResult, setLlmTestResult] =
+    useState<LlmConnectionResult | null>(null);
+  const [isExplainingEventWithLlm, setIsExplainingEventWithLlm] =
+    useState(false);
+  const [llmEventExplanation, setLlmEventExplanation] = useState<string | null>(
+    null,
+  );
   const [llmEventError, setLlmEventError] = useState<string | null>(null);
-  const simInterval = useRef<number | null>(null);
-  const live = useRef<EventSource | null>(null);
+  const generation = useRef(0);
+  const live = useRef<AbortController | null>(null);
   const [liveStatus, setLiveStatus] = useState<
     "DISCONNECTED" | "CONNECTING" | "LIVE" | "ERROR"
   >("DISCONNECTED");
@@ -61,64 +81,114 @@ const App: React.FC = () => {
   const bridgeHost = bridgeConfig.host || window.location.hostname;
   const bridgePort = bridgeConfig.port || 8123;
   const bridgeBase = `${window.location.protocol}//${bridgeHost}:${bridgePort}`;
-  const bridgeTokenQuery = bridgeConfig.token
-    ? `?token=${encodeURIComponent(bridgeConfig.token)}`
-    : "";
-  const bridgeEventsUrl = `${bridgeBase}/events${bridgeTokenQuery}`;
-
-  useEffect(() => {
-    // If no data imported, keep a subtle "idle" animation in Game mode only.
-    simInterval.current = window.setInterval(() => {
-      setDataset((prev) => {
-        if (prev.sourceLabel !== "sim:idle") return prev;
-        return {
-          ...prev,
-          stats: {
-            ...prev.stats,
-            fps: Math.floor(58 + Math.random() * 4),
-            latency: Math.floor(10 + Math.random() * 5),
-          },
-        };
-      });
-    }, 800);
-
-    return () => simInterval.current && clearInterval(simInterval.current);
-  }, []);
-
-  const connectLive = () => {
-    if (live.current) live.current.close();
+  const disconnectLive = () => {
+    generation.current++;
+    live.current?.abort();
+    live.current = null;
+    setSelectedEvent(null);
+    setDiagnosisResult(null);
+    setLlmEventExplanation(null);
+    setLiveStatus("DISCONNECTED");
+  };
+  const connectLive = async () => {
+    disconnectLive();
+    const ticket = generation.current;
+    const controller = new AbortController();
+    live.current = controller;
     setLiveStatus("CONNECTING");
-
-    const es = new EventSource(bridgeEventsUrl);
-    live.current = es;
-
-    es.onopen = () => {
-      setLiveStatus("LIVE");
+    const rows: any[] = [];
+    setDataset({
+      markers: [],
+      events: [],
+      severityCounts: { S0: 0, S1: 0, S2: 0, S3: 0, S4: 0 },
+      sourceLabel: "Connecting",
+      stats: {
+        monitoredSystems: 0,
+        activeFailures: 0,
+        runningExperiments: 0,
+        activeInterventions: 0,
+        fps: 0,
+        latency: null,
+      },
+    });
+    try {
+      const info = await fetch(bridgeBase + "/health", {
+        signal: controller.signal,
+      });
+      if (!info.ok) throw Error("Bridge unavailable");
+      const health = await info.json();
+      if (ticket !== generation.current) return;
+      const token = health.auth_required
+        ? window.prompt("Session token for " + bridgeBase)
+        : null;
+      const response = await fetch(bridgeBase + "/events", {
+        signal: controller.signal,
+        headers: token ? { Authorization: "Bearer " + token } : {},
+      });
+      if (!response.ok || !response.body)
+        throw Error(
+          response.status === 401 ? "Unauthorized" : "Bridge unavailable",
+        );
+      const reader = response.body
+        .pipeThrough(new TextDecoderStream())
+        .getReader();
+      let buffer = "",
+        partial = false;
+      while (ticket === generation.current) {
+        const { done, value } = await reader.read();
+        if (ticket !== generation.current) return;
+        if (done) throw Error("Disconnected");
+        buffer += value;
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop()!;
+        if (buffer.length > 262144) throw Error("Oversized record");
+        let stopped = "";
+        for (const part of parts) {
+          if (part === ": partial") partial = true;
+          if (part === ": ready" || part === ": waiting") partial = false;
+          const line = part.split("\n").find((x) => x.startsWith("data:"));
+          if (!line) continue;
+          const record = JSON.parse(line.slice(5));
+          if (part.split("\n").includes("event: status")) {
+            stopped = record.reason || "Source unavailable";
+            break;
+          }
+          rows.push(record);
+        }
+        setLiveStatus("LIVE");
+        const label =
+          "Port " + bridgePort + (partial ? " · waiting for partial line" : "");
+        if (rows.length) {
+          const next = readRecords(rows);
+          setDataset({
+            ...next,
+            sourceLabel:
+              label +
+              " · " +
+              next.events.length +
+              (next.events.length === 1 ? " event · " : " events · ") +
+              next.sourceLabel,
+          });
+        } else
+          setDataset((prev) => ({
+            ...prev,
+            sourceLabel: partial
+              ? label
+              : label + " · waiting for observations",
+          }));
+        if (stopped) throw Error(stopped);
+      }
+    } catch (error) {
+      if (ticket !== generation.current) return;
+      controller.abort();
+      setLiveStatus("ERROR");
       setDataset((prev) => ({
         ...prev,
-        sourceLabel: `live:${window.location.hostname}`,
+        sourceLabel:
+          "Stopped · " +
+          (error instanceof SyntaxError ? "Malformed event" : String(error)),
       }));
-    };
-
-    es.onmessage = (ev) => {
-      try {
-        const rec = JSON.parse(ev.data) as TinmanEventRecord;
-        setDataset((prev) => applyTinmanEventRecord(prev, rec));
-      } catch {
-        // Ignore malformed events.
-      }
-    };
-
-    es.onerror = () => {
-      // EventSource will retry automatically; keep the stream open.
-      setLiveStatus((s) => (s === "DISCONNECTED" ? "ERROR" : "ERROR"));
-    };
-  };
-
-  const disconnectLive = () => {
-    if (live.current) live.current.close();
-    live.current = null;
-    setLiveStatus("DISCONNECTED");
+    }
   };
 
   const toggleLive = () => {
@@ -127,54 +197,32 @@ const App: React.FC = () => {
   };
 
   const selectEventByMarker = (markerId: string) => {
-    const match = dataset.events.slice().reverse().find((e) => e.markerId === markerId);
+    const match = dataset.events
+      .slice()
+      .reverse()
+      .find((e) => e.markerId === markerId);
     if (match) setSelectedEvent(match);
   };
 
-  useEffect(() => {
-    // Default behavior: try LIVE mode on startup. If the bridge is not running,
-    // status flips to ERROR, but EventSource will keep retrying.
-    connectLive();
-    return () => disconnectLive();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  const handleDiagnosis = async () => {
-    setIsDiagnosing(true);
-    setDiagnosisResult(null);
-
-    const syntheticLogs: LogEntry[] = [
-      {
-        id: "1",
-        timestamp: new Date().toISOString(),
-        level: LogLevel.INFO,
-        message: `Starting quick triage...`,
-      },
-      {
-        id: "2",
-        timestamp: new Date().toISOString(),
-        level: LogLevel.THOUGHT,
-        message: `Analyzing ${dataset.markers.length} imported markers.`,
-      },
-    ];
-
-    dataset.markers.slice(-8).forEach((threat, i) => {
-      syntheticLogs.push({
-        id: `err-${i}`,
-        timestamp: new Date().toISOString(),
-        level: LogLevel.ERROR,
-        message: `Detected ${threat.severity} pattern at ${threat.label}.`,
-      });
-    });
-
-    try {
-      const result = await analyzeLogs(syntheticLogs, `Source: ${dataset.sourceLabel}`, llmConfig);
-      setDiagnosisResult(result);
-    } catch (e) {
-      setDiagnosisResult("CONNECTION FAILURE: Doctor Tinman is offline.");
-    } finally {
-      setIsDiagnosing(false);
-    }
+  useEffect(
+    () => () => {
+      generation.current++;
+      live.current?.abort();
+    },
+    [],
+  );
+  const handleDiagnosis = () => {
+    const rows = dataset.events.filter((e) => e.type === "FAILURE");
+    setDiagnosisResult(
+      rows.length
+        ? [
+            "Local review · " + dataset.sourceLabel,
+            ...rows.slice(-8).map((e) => e.id + " · " + e.message),
+            Math.max(0, rows.length - 8) +
+              " earlier rows omitted. No cause verified.",
+          ].join("\n")
+        : "Insufficient evidence for diagnosis.",
+    );
   };
 
   const toggleLlmSettings = () => {
@@ -215,7 +263,27 @@ const App: React.FC = () => {
     setLlmEventError(null);
     setLlmEventExplanation(null);
     try {
-      const result = await explainEventWithLlm(selectedEvent, llmConfig);
+      const ticket = generation.current;
+      const safe = {
+        id: selectedEvent.id,
+        type: selectedEvent.type,
+        timestamp: selectedEvent.timestamp,
+        message: String(selectedEvent.details?.status ?? "unknown"),
+        severity: selectedEvent.severity,
+      };
+      if (
+        !window.confirm(
+          "Send selected fields to " +
+            llmConfig.provider +
+            " " +
+            (llmConfig.baseUrl || "provider endpoint") +
+            "? " +
+            JSON.stringify(safe),
+        )
+      )
+        return;
+      const result = await explainEventWithLlm(safe, llmConfig);
+      if (ticket !== generation.current) return;
       if (result.ok) setLlmEventExplanation(result.message);
       else setLlmEventError(result.message);
     } finally {
@@ -262,7 +330,10 @@ const App: React.FC = () => {
         </div>
         <DataSourceBar
           dataset={dataset}
-          onDataset={setDataset}
+          onDataset={(d) => {
+            disconnectLive();
+            setDataset(d);
+          }}
           liveStatus={liveStatus}
           onToggleLive={toggleLive}
         />
@@ -270,17 +341,27 @@ const App: React.FC = () => {
 
       {mode === "STANDARD" ? (
         <div className="absolute inset-x-0 bottom-0 top-44 sm:top-36 md:top-28 overflow-y-auto">
-          <StandardDashboard dataset={dataset} onSelectEvent={setSelectedEvent} />
+          <StandardDashboard
+            key={generation.current}
+            dataset={dataset}
+            onSelectEvent={setSelectedEvent}
+          />
           <div className="h-10" />
         </div>
       ) : (
         <div className="absolute inset-x-0 bottom-0 top-44 sm:top-36 md:top-28 overflow-hidden">
           <div className="h-full flex">
-            <ChallengesPanel dataset={dataset} onSelectEvent={setSelectedEvent} />
+            <ChallengesPanel
+              dataset={dataset}
+              onSelectEvent={setSelectedEvent}
+            />
 
             <div className="flex-1 min-w-0 h-full p-4 md:p-6">
               <div className="h-full w-full rounded-sm border border-white/10 bg-black/10 overflow-hidden">
-                <GameMap dataset={dataset} onSelectMarker={selectEventByMarker} />
+                <GameMap
+                  dataset={dataset}
+                  onSelectMarker={selectEventByMarker}
+                />
               </div>
             </div>
 
@@ -295,7 +376,10 @@ const App: React.FC = () => {
 
       {selectedEvent && (
         <div className="absolute inset-0 z-[58] flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-black/60" onClick={() => setSelectedEvent(null)} />
+          <div
+            className="absolute inset-0 bg-black/60"
+            onClick={() => setSelectedEvent(null)}
+          />
           <div className="relative glass-panel w-[620px] max-w-full rounded backdrop-blur-xl border border-fps-accent/30 shadow-[0_0_50px_rgba(56,189,248,0.14)]">
             <div className="flex justify-between items-center p-4 border-b border-white/10 bg-white/5">
               <div>
@@ -322,17 +406,25 @@ const App: React.FC = () => {
                     <div className="text-[10px] uppercase tracking-widest text-fps-accent">
                       What This Means
                     </div>
-                    <div className="text-sm text-sky-100">{explained.headline}</div>
-                    <div className="text-xs text-sky-50/90">{explained.meaning}</div>
+                    <div className="text-sm text-sky-100">
+                      {explained.headline}
+                    </div>
+                    <div className="text-xs text-sky-50/90">
+                      {explained.meaning}
+                    </div>
                     <div className="text-xs text-white/85">
-                      <span className="text-white/60">Potential impact:</span> {explained.impact}
+                      <span className="text-white/60">Potential impact:</span>{" "}
+                      {explained.impact}
                     </div>
                     <div className="text-xs text-white/60 uppercase tracking-widest pt-1">
                       Recommended next steps
                     </div>
                     <ul className="space-y-1">
                       {explained.nextSteps.map((step, index) => (
-                        <li key={index} className="text-xs text-white/90 flex gap-2">
+                        <li
+                          key={index}
+                          className="text-xs text-white/90 flex gap-2"
+                        >
                           <span className="text-fps-accent">•</span>
                           <span>{step}</span>
                         </li>
@@ -350,12 +442,15 @@ const App: React.FC = () => {
                               : "bg-white/5 border-white/10 hover:bg-white/10",
                           ].join(" ")}
                         >
-                          {isExplainingEventWithLlm ? "Explaining..." : "AI Explain This Event"}
+                          {isExplainingEventWithLlm
+                            ? "Explaining..."
+                            : "AI Explain This Event"}
                         </button>
                       </div>
                     ) : (
                       <div className="text-[11px] text-white/60 pt-2 border-t border-white/10">
-                        Enable an LLM provider in Diagnose - LLM Settings to use AI explanations.
+                        Enable an LLM provider in Diagnose - LLM Settings to use
+                        AI explanations.
                       </div>
                     )}
 
@@ -364,7 +459,9 @@ const App: React.FC = () => {
                         <div className="text-[10px] uppercase tracking-widest text-indigo-200 mb-1">
                           AI Explanation
                         </div>
-                        <div className="text-xs text-indigo-50 whitespace-pre-wrap">{llmEventExplanation}</div>
+                        <div className="text-xs text-indigo-50 whitespace-pre-wrap">
+                          {llmEventExplanation}
+                        </div>
                       </div>
                     )}
 
@@ -373,7 +470,9 @@ const App: React.FC = () => {
                         <div className="text-[10px] uppercase tracking-widest text-red-200 mb-1">
                           AI Explanation Error
                         </div>
-                        <div className="text-xs text-red-100">{llmEventError}</div>
+                        <div className="text-xs text-red-100">
+                          {llmEventError}
+                        </div>
                       </div>
                     )}
                   </div>
@@ -381,18 +480,30 @@ const App: React.FC = () => {
               })()}
 
               <div className="rounded border border-white/10 bg-black/25 p-3">
-                <div className="text-[10px] uppercase tracking-widest text-white/50">Message</div>
-                <div className="text-sm text-white mt-1 break-words">{selectedEvent.message}</div>
+                <div className="text-[10px] uppercase tracking-widest text-white/50">
+                  Message
+                </div>
+                <div className="text-sm text-white mt-1 break-words">
+                  {selectedEvent.message}
+                </div>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="rounded border border-white/10 bg-black/25 p-3">
-                  <div className="text-[10px] uppercase tracking-widest text-white/50">Type</div>
-                  <div className="text-xs text-white mt-1">{selectedEvent.type}</div>
+                  <div className="text-[10px] uppercase tracking-widest text-white/50">
+                    Type
+                  </div>
+                  <div className="text-xs text-white mt-1">
+                    {selectedEvent.type}
+                  </div>
                 </div>
                 <div className="rounded border border-white/10 bg-black/25 p-3">
-                  <div className="text-[10px] uppercase tracking-widest text-white/50">Severity</div>
-                  <div className="text-xs text-white mt-1">{selectedEvent.severity ?? "S0"}</div>
+                  <div className="text-[10px] uppercase tracking-widest text-white/50">
+                    Severity
+                  </div>
+                  <div className="text-xs text-white mt-1">
+                    {selectedEvent.severity ?? "unknown"}
+                  </div>
                 </div>
               </div>
 
@@ -404,7 +515,9 @@ const App: React.FC = () => {
                   <div className="space-y-2 mt-3">
                     {Object.entries(selectedEvent.details).map(([k, v]) => (
                       <div key={k} className="grid grid-cols-[160px_1fr] gap-3">
-                        <div className="text-[11px] text-white/50 font-mono">{k}</div>
+                        <div className="text-[11px] text-white/50 font-mono">
+                          {k}
+                        </div>
                         <div className="text-[11px] text-white break-words font-mono">
                           {typeof v === "string"
                             ? v
@@ -433,7 +546,9 @@ const App: React.FC = () => {
                   <h3 className="text-fps-accent font-bold tracking-widest leading-none">
                     DIAGNOSTIC TERMINAL
                   </h3>
-                  <div className="text-[10px] text-white/50 uppercase">Doctor Tinman</div>
+                  <div className="text-[10px] text-white/50 uppercase">
+                    Doctor Tinman
+                  </div>
                 </div>
               </div>
               <button
@@ -448,7 +563,9 @@ const App: React.FC = () => {
               <div className="rounded border border-white/10 bg-black/25 p-3 space-y-3">
                 <div className="flex items-center justify-between gap-3">
                   <div className="min-w-0">
-                    <div className="text-[10px] uppercase tracking-widest text-white/50">LLM Backend</div>
+                    <div className="text-[10px] uppercase tracking-widest text-white/50">
+                      LLM Backend
+                    </div>
                     <div className="text-[11px] font-mono text-white/80 truncate">
                       {describeLlmConfig(llmConfig)}
                     </div>
@@ -465,24 +582,30 @@ const App: React.FC = () => {
                 {showLlmSettings && (
                   <div className="pt-3 border-t border-white/10 space-y-2">
                     <div className="grid gap-2">
-                      <label className="text-[10px] uppercase tracking-widest text-white/50">Provider</label>
+                      <label className="text-[10px] uppercase tracking-widest text-white/50">
+                        Provider
+                      </label>
                       <select
                         value={llmDraft.provider}
                         onChange={(e) =>
                           setLlmDraft((prev) => ({
                             ...prev,
-                            provider: e.target.value as LlmRuntimeConfig["provider"],
+                            provider: e.target
+                              .value as LlmRuntimeConfig["provider"],
                           }))
                         }
                         className="bg-black/35 border border-white/15 rounded-sm px-2 py-2 text-xs text-white"
                       >
                         <option value="none">Disabled</option>
                         <option value="gemini">Gemini API</option>
-                        <option value="openai-compatible">OpenAI-compatible / Local</option>
+                        <option value="openai-compatible">
+                          OpenAI-compatible / Local
+                        </option>
                       </select>
                       {llmDraft.provider !== "none" && (
                         <div className="text-[11px] text-amber-200/90 border border-amber-400/30 bg-amber-950/25 rounded-sm px-2 py-2">
-                          Privacy note: event/log content may be sent to your configured LLM endpoint.
+                          Privacy note: event/log content may be sent to your
+                          configured LLM endpoint.
                         </div>
                       )}
                     </div>
@@ -490,23 +613,33 @@ const App: React.FC = () => {
                     {llmDraft.provider === "gemini" && (
                       <>
                         <div className="grid gap-2">
-                          <label className="text-[10px] uppercase tracking-widest text-white/50">Gemini Model</label>
+                          <label className="text-[10px] uppercase tracking-widest text-white/50">
+                            Gemini Model
+                          </label>
                           <input
                             value={llmDraft.model || ""}
                             onChange={(e) =>
-                              setLlmDraft((prev) => ({ ...prev, model: e.target.value || undefined }))
+                              setLlmDraft((prev) => ({
+                                ...prev,
+                                model: e.target.value || undefined,
+                              }))
                             }
                             placeholder="gemini-2.0-flash"
                             className="bg-black/35 border border-white/15 rounded-sm px-2 py-2 text-xs text-white"
                           />
                         </div>
                         <div className="grid gap-2">
-                          <label className="text-[10px] uppercase tracking-widest text-white/50">API Key</label>
+                          <label className="text-[10px] uppercase tracking-widest text-white/50">
+                            API Key
+                          </label>
                           <input
                             type="password"
                             value={llmDraft.apiKey || ""}
                             onChange={(e) =>
-                              setLlmDraft((prev) => ({ ...prev, apiKey: e.target.value || undefined }))
+                              setLlmDraft((prev) => ({
+                                ...prev,
+                                apiKey: e.target.value || undefined,
+                              }))
                             }
                             placeholder="AIza..."
                             className="bg-black/35 border border-white/15 rounded-sm px-2 py-2 text-xs text-white"
@@ -524,18 +657,26 @@ const App: React.FC = () => {
                           <input
                             value={llmDraft.baseUrl || ""}
                             onChange={(e) =>
-                              setLlmDraft((prev) => ({ ...prev, baseUrl: e.target.value || undefined }))
+                              setLlmDraft((prev) => ({
+                                ...prev,
+                                baseUrl: e.target.value || undefined,
+                              }))
                             }
                             placeholder="http://127.0.0.1:11434/v1"
                             className="bg-black/35 border border-white/15 rounded-sm px-2 py-2 text-xs text-white"
                           />
                         </div>
                         <div className="grid gap-2">
-                          <label className="text-[10px] uppercase tracking-widest text-white/50">Model</label>
+                          <label className="text-[10px] uppercase tracking-widest text-white/50">
+                            Model
+                          </label>
                           <input
                             value={llmDraft.model || ""}
                             onChange={(e) =>
-                              setLlmDraft((prev) => ({ ...prev, model: e.target.value || undefined }))
+                              setLlmDraft((prev) => ({
+                                ...prev,
+                                model: e.target.value || undefined,
+                              }))
                             }
                             placeholder="gpt-4o-mini (or local model id)"
                             className="bg-black/35 border border-white/15 rounded-sm px-2 py-2 text-xs text-white"
@@ -549,7 +690,10 @@ const App: React.FC = () => {
                             type="password"
                             value={llmDraft.apiKey || ""}
                             onChange={(e) =>
-                              setLlmDraft((prev) => ({ ...prev, apiKey: e.target.value || undefined }))
+                              setLlmDraft((prev) => ({
+                                ...prev,
+                                apiKey: e.target.value || undefined,
+                              }))
                             }
                             placeholder="sk-..."
                             className="bg-black/35 border border-white/15 rounded-sm px-2 py-2 text-xs text-white"
@@ -610,7 +754,9 @@ const App: React.FC = () => {
               ) : (
                 <div className="flex flex-col items-center justify-center py-8 text-white/30 space-y-2">
                   <Activity size={32} className="opacity-20" />
-                  <span className="text-xs uppercase tracking-widest">Ready for Analysis</span>
+                  <span className="text-xs uppercase tracking-widest">
+                    Ready for Analysis
+                  </span>
                 </div>
               )}
 

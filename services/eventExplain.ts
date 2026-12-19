@@ -262,6 +262,12 @@ function kindActions(kind?: string): string[] | undefined {
 }
 
 export function explainEvent(event: TinmanEvent): EventExplanation {
+  if(event.details?.producer) return {
+    headline:event.message,
+    meaning:String(event.details.evidence_origin)+" · "+String(event.details.execution_mode)+" · "+event.id,
+    impact:"The record alone cannot establish cause or deployment.",
+    nextSteps:["Check the referenced evidence and compare the same case version."]
+  }
   const details = asRecord(event.details);
   const category = asString(details?.category);
   const kind = asString(details?.kind);

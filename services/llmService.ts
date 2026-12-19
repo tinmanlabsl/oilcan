@@ -114,6 +114,8 @@ function readStoredConfig(): Partial<LlmRuntimeConfig> | undefined {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return undefined;
     const parsed = JSON.parse(raw) as Partial<LlmRuntimeConfig>;
+    delete parsed.apiKey;
+    window.localStorage.setItem(STORAGE_KEY,JSON.stringify(parsed));
     return parsed;
   } catch {
     return undefined;
@@ -123,7 +125,7 @@ function readStoredConfig(): Partial<LlmRuntimeConfig> | undefined {
 function writeStoredConfig(config: LlmRuntimeConfig): void {
   if (!isBrowser()) return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({...config,apiKey:undefined}));
   } catch {
     // Ignore storage write failures (private mode/quota).
   }
@@ -136,6 +138,7 @@ export function getLlmConfig(): LlmRuntimeConfig {
     ...DEFAULT_CONFIG,
     ...bootstrap,
     ...stored,
+    apiKey: undefined,
   });
 }
 
@@ -150,6 +153,7 @@ export function resetLlmConfig(): LlmRuntimeConfig {
   const next = sanitizeConfig({
     ...DEFAULT_CONFIG,
     ...readBootstrapConfig()?.llm,
+    apiKey: undefined,
   });
   writeStoredConfig(next);
   return next;
@@ -161,7 +165,7 @@ export function getBridgeConfig(): BridgeRuntimeConfig {
   return {
     host: normalizeText(bridge?.host),
     port: normalizePort(bridge?.port),
-    token: normalizeText(bridge?.token),
+
   };
 }
 

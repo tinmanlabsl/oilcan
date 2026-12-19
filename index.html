@@ -4,44 +4,6 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Tinman Visualizer</title>
-    <script src="https://cdn.tailwindcss.com"></script>
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700;800&family=Space+Grotesk:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <script>
-      tailwind.config = {
-        theme: {
-          extend: {
-            fontFamily: {
-              sans: ['Space Grotesk', 'sans-serif'],
-              mono: ['JetBrains Mono', 'monospace'],
-            },
-            colors: {
-              fps: {
-                bg: '#0f172a', // Slate 900
-                glass: 'rgba(15, 23, 42, 0.85)',
-                glassLight: 'rgba(30, 41, 59, 0.7)',
-                gold: '#fbbf24', // Amber 400 (Destiny Objective Color)
-                text: '#f8fafc',
-                accent: '#38bdf8', // Sky 400
-                danger: '#ef4444',
-              },
-              sector: {
-                reasoning: '#0ea5e9', // Sky
-                tools: '#eab308',     // Yellow
-                context: '#a855f7',   // Purple
-                feedback: '#f97316',  // Orange
-                deployment: '#ef4444',// Red
-              }
-            },
-            backgroundImage: {
-              'tactical-grid': `linear-gradient(to right, #1e293b 1px, transparent 1px), linear-gradient(to bottom, #1e293b 1px, transparent 1px)`,
-            },
-            animation: {
-              'pulse-slow': 'pulse 3s cubic-bezier(0.4, 0, 0.6, 1) infinite',
-            }
-          }
-        }
-      }
-    </script>
     <style>
       body {
         background-color: #020617;
@@ -70,19 +32,6 @@
         border-bottom: 1px solid rgba(251, 191, 36, 0.5);
       }
     </style>
-  <script type="importmap">
-{
-  "imports": {
-    "@google/genai": "https://esm.sh/@google/genai@^1.37.0",
-    "react-dom/client": "https://esm.sh/react-dom@^19.2.3/client",
-    "react-dom": "https://esm.sh/react-dom@^19.2.3",
-    "lucide-react": "https://esm.sh/lucide-react@^0.562.0",
-    "react": "https://esm.sh/react@^19.2.3",
-    "react-dom/": "https://esm.sh/react-dom@^19.2.3/",
-    "react/": "https://esm.sh/react@^19.2.3/"
-  }
-}
-</script>
 <link rel="stylesheet" href="/index.css">
 <script src="/oilcan.config.js"></script>
 </head>
