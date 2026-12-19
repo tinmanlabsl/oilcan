@@ -1,6 +1,7 @@
 import React, { useRef, useState } from "react";
 import { VisualizerDataset } from "../types";
-import { importOpenclawEvalJson } from "../services/importOpenclawEval";
+import { readText, readRecords } from "../services/metrics";
+import booking from "../fixtures/booking.json";
 import { Upload, Wifi, Shield, WifiOff, AlertTriangle } from "lucide-react";
 
 type LiveStatus = "DISCONNECTED" | "CONNECTING" | "LIVE" | "ERROR";
@@ -17,39 +18,23 @@ export default function DataSourceBar(props: {
 
   const onPick = () => inputRef.current?.click();
 
-  const isLikelyEvalReport = (payload: unknown): boolean => {
-    if (!payload || typeof payload !== "object") return false;
-    const record = payload as Record<string, unknown>;
-    const hasResults = Array.isArray(record.results);
-    const summary = record.summary;
-    const hasSummaryTotal =
-      !!summary &&
-      typeof summary === "object" &&
-      typeof (summary as Record<string, unknown>).total_attacks === "number";
-    return hasResults || hasSummaryTotal;
-  };
-
+  const ticket = useRef(0);
   const onFile = async (file: File | null) => {
     if (!file) return;
+    const generation = ++ticket.current;
     try {
       setImportError(null);
-      const text = await file.text();
-      const parsed = JSON.parse(text) as unknown;
-      if (!isLikelyEvalReport(parsed)) {
-        throw new Error(
-          "Unsupported JSON format. Expected a tinman-openclaw-eval report (results[] or summary.total_attacks)."
-        );
-      }
-
-      const imported = importOpenclawEvalJson(parsed);
-      onDataset({
-        ...imported,
-        sourceLabel: `${imported.sourceLabel} (${file.name})`,
-      });
+      if (file.size > 8388608) throw Error("File exceeds 8 MiB");
+      const imported = readText(await file.text());
+      if (generation === ticket.current)
+        onDataset({
+          ...imported,
+          sourceLabel: "File · " + imported.sourceLabel,
+        });
     } catch (error) {
       const message =
         error instanceof SyntaxError
-          ? "Invalid JSON file. Please select a valid tinman-openclaw-eval report."
+          ? "Invalid local report."
           : error instanceof Error
             ? error.message
             : "Import failed. Please verify the report format and try again.";
@@ -83,7 +68,10 @@ export default function DataSourceBar(props: {
                 ? "bg-fps-accent text-black border-fps-accent hover:bg-sky-300"
                 : "bg-white/5 border-white/10 hover:bg-white/10",
             ].join(" ")}
-            onClick={onToggleLive}
+            onClick={() => {
+              ++ticket.current;
+              onToggleLive();
+            }}
             title="Connect to the local oilcan-bridge SSE stream"
           >
             {liveStatus === "LIVE" ? (
@@ -117,21 +105,28 @@ export default function DataSourceBar(props: {
             Import JSON
           </button>
 
-          <div className="hidden md:flex items-center gap-2 px-3 py-2 rounded-sm bg-black/20 border border-white/10 text-[11px] text-white/70">
-            <Wifi size={14} className="opacity-80" />
-            <span className="font-mono">
-              LAN mode (opt-in): <span className="text-white">OILCAN_ALLOW_LAN=1</span>
-            </span>
-          </div>
+          <button
+            type="button"
+            className="text-xs text-sky-200 px-2 py-2"
+            onClick={() => {
+              ++ticket.current;
+              setImportError(null);
+              const d = readRecords([booking]);
+              onDataset({ ...d, sourceLabel: "Example · " + d.sourceLabel });
+            }}
+          >
+            Booking example
+          </button>
 
           <input
             ref={inputRef}
             type="file"
-            accept="application/json"
+            accept=".json,.jsonl,application/json"
             className="hidden"
             onChange={async (e) => {
-              await onFile(e.target.files?.[0] ?? null);
+              const file = e.target.files?.[0];
               e.currentTarget.value = "";
+              await onFile(file ?? null);
             }}
           />
         </div>

@@ -87,7 +87,7 @@ function markerShape(sev: FailureSeverity): "diamond" | "pin" {
 
 function MarkerGlyph(props: { marker: ThreatMarker }): React.ReactElement {
   const { marker } = props;
-  const color = SEVERITY_COLOR[marker.severity];
+  const color = SEVERITY_COLOR[marker.severity] ?? "#cbd5e1";
   const shape = markerShape(marker.severity);
 
   if (shape === "pin") {

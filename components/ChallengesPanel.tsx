@@ -26,17 +26,17 @@ export default function ChallengesPanel(props: {
               Challenges
             </div>
             <div className="text-[11px] text-white/60 mt-1">
-              Threat objectives and active anomalies.
+              {dataset.stats.activeFailures} findings · {dataset.stats.errors??0} errors
             </div>
           </div>
 
           <div className="px-5 py-4 overflow-y-auto">
             <div className="text-[10px] uppercase tracking-[0.28em] text-white/40 font-bold mb-2">
-              Daily
+              Coverage
             </div>
             <div className="rounded-sm border border-white/10 bg-white/5 px-3 py-2 flex items-center justify-between">
-              <div className="text-xs text-white/80">Run a sweep</div>
-              <div className="text-[11px] font-mono text-white/60">0 / 1</div>
+              <div className="text-xs text-white/80">Recorded events</div>
+              <div className="text-[11px] font-mono text-white/60">{dataset.events.length}</div>
             </div>
 
             <div className="text-[10px] uppercase tracking-[0.28em] text-white/40 font-bold mt-5 mb-2">
@@ -60,9 +60,9 @@ export default function ChallengesPanel(props: {
                   </div>
                   <div className="mt-1 flex items-center justify-between">
                     <div className="text-[10px] uppercase tracking-widest text-white/40">
-                      Stage 1 of 5
+                      {f.timestamp}
                     </div>
-                    <div className="text-[11px] font-mono text-white/60">0 / 1</div>
+                    <div className="text-[11px] font-mono text-white/60">{dataset.events.length}</div>
                   </div>
                 </button>
               ))}
@@ -93,7 +93,7 @@ export default function ChallengesPanel(props: {
                 Challenges
               </div>
               <div className="text-[11px] text-white/60 mt-1">
-                Threat objectives and active anomalies.
+                {dataset.stats.activeFailures} findings · {dataset.stats.errors??0} errors
               </div>
             </div>
             <div className="px-5 py-4 overflow-y-auto h-full">
@@ -116,9 +116,9 @@ export default function ChallengesPanel(props: {
                     </div>
                     <div className="mt-1 flex items-center justify-between">
                       <div className="text-[10px] uppercase tracking-widest text-white/40">
-                        Stage 1 of 5
+                        {f.timestamp}
                       </div>
-                      <div className="text-[11px] font-mono text-white/60">0 / 1</div>
+                      <div className="text-[11px] font-mono text-white/60">{dataset.events.length}</div>
                     </div>
                   </button>
                 ))}

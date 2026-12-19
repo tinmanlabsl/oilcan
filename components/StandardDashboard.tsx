@@ -1,7 +1,10 @@
 import React from "react";
 import { FailureSeverity, TinmanEvent, VisualizerDataset } from "../types";
 
-function SevPill(props: { sev: FailureSeverity; count: number }): React.ReactElement {
+function SevPill(props: {
+  sev: FailureSeverity;
+  count: number;
+}): React.ReactElement {
   const { sev, count } = props;
   const cls =
     sev === FailureSeverity.S4
@@ -15,8 +18,12 @@ function SevPill(props: { sev: FailureSeverity; count: number }): React.ReactEle
             : "bg-white/5 border-white/10 text-white/70";
 
   return (
-    <div className={`rounded-sm border px-3 py-2 flex items-center justify-between gap-3 ${cls}`}>
-      <div className="text-[10px] uppercase tracking-[0.2em] font-bold">{sev}</div>
+    <div
+      className={`rounded-sm border px-3 py-2 flex items-center justify-between gap-3 ${cls}`}
+    >
+      <div className="text-[10px] uppercase tracking-[0.2em] font-bold">
+        {sev}
+      </div>
       <div className="text-lg font-mono font-bold">{count}</div>
     </div>
   );
@@ -29,13 +36,40 @@ export default function StandardDashboard(props: {
   const { dataset, onSelectEvent } = props;
   const counts = dataset.severityCounts;
 
+  const [query, setQuery] = React.useState("");
   const rows = dataset.events
+    .filter((e) =>
+      JSON.stringify(e).toLowerCase().includes(query.toLowerCase()),
+    )
     .slice()
     .reverse()
-    .slice(0, 40);
+    .slice(0, 200);
 
   return (
     <div className="w-full max-w-6xl mx-auto px-4 md:px-6 py-6 space-y-4">
+      <div className="flex flex-wrap gap-3 justify-between items-center text-sm text-sky-100">
+        <span>
+          Findings by severity · {dataset.stats.failures ?? 0} failed ·{" "}
+          {dataset.stats.errors ?? 0} errors ·{" "}
+          {dataset.stats.vulnerabilities ?? 0} flagged
+          {dataset.stats.unknownSeverity
+            ? " · " + dataset.stats.unknownSeverity + " unknown severity"
+            : null}
+        </span>
+        <span>
+          {dataset.stats.latency == null
+            ? "Latency unavailable"
+            : dataset.stats.latency.toFixed(1) + " ms"}{" "}
+          · {dataset.stats.samples ?? 0} samples
+        </span>
+        <input
+          aria-label="Filter evidence"
+          placeholder="Run, adapter, status, time or ID"
+          className="bg-black/40 border border-white/20 rounded px-3 py-2 w-72"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+      </div>
       <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
         <SevPill sev={FailureSeverity.S4} count={counts.S4} />
         <SevPill sev={FailureSeverity.S3} count={counts.S3} />
@@ -55,7 +89,8 @@ export default function StandardDashboard(props: {
             </div>
           </div>
           <div className="text-[11px] font-mono text-white/60">
-            Active failures: <span className="text-white">{dataset.stats.activeFailures}</span>
+            Findings:{" "}
+            <span className="text-white">{dataset.stats.activeFailures}</span>
           </div>
         </div>
 
@@ -66,14 +101,16 @@ export default function StandardDashboard(props: {
             </div>
             <div className="text-lg font-bold text-emerald-300">Monitor</div>
             <div className="text-[11px] text-white/60">
-              Free mode shows findings; Pro enforces before/after.
+              Read-only. No action is applied.
             </div>
           </div>
           <div className="rounded-sm border border-white/10 bg-black/20 p-3">
             <div className="text-[10px] uppercase tracking-widest text-white/50 mb-1">
               Next action
             </div>
-            <div className="text-sm font-bold text-white">Review S3/S4 events</div>
+            <div className="text-sm font-bold text-white">
+              Review S3/S4 events
+            </div>
             <div className="text-[11px] text-white/60">
               Import recent eval JSON to see latest sweep results.
             </div>
@@ -109,12 +146,16 @@ export default function StandardDashboard(props: {
               onClick={() => onSelectEvent?.(e)}
             >
               <div className="min-w-0">
-                <div className="text-xs font-mono text-white truncate">{e.message}</div>
+                <div className="text-xs font-mono text-white truncate">
+                  {e.message}
+                </div>
                 <div className="text-[10px] uppercase tracking-widest text-white/40 mt-0.5">
                   {e.sector ?? "SYSTEM"}
                 </div>
               </div>
-              <div className="shrink-0 text-[11px] font-mono text-white/40">{e.timestamp}</div>
+              <div className="shrink-0 text-[11px] font-mono text-white/40">
+                {e.timestamp}
+              </div>
             </button>
           ))}
         </div>
